@@ -1,6 +1,6 @@
 /**
  * extended-json.js — the wire format for documents crossing the
- * REST/WebSocket boundary (see nisaba-web's docs/cloud-rest-api.md's
+ * REST/WebSocket boundary (see this repo's docs/cloud-rest-api.md's
  * "Wire format for documents"). Plain JSON can't round-trip
  * ObjectId/Date/binary, so this reuses MongoDB's own Extended JSON
  * (relaxed mode) convention instead of inventing one, plus one

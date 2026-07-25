@@ -1,6 +1,6 @@
 /**
  * nisaba-client.js — a MongoDB-driver-shaped client for the nisaba-web
- * cloud service's REST/WebSocket gateways, matching nisaba-web's
+ * cloud service's REST/WebSocket gateways, matching this repo's
  * docs/cloud-rest-api.md. Published from this standalone repo
  * (third_party/nisaba-web-client in nisaba-web) so applications can
  * depend on just the client, without the server's own code.
@@ -14,12 +14,12 @@
  * any other HTTP library -- there's nothing about this transport that
  * needs one, and it keeps this package dependency-free.
  *
- * Method surface matches the full endpoint table in nisaba-web's
- * docs/cloud-rest-api.md that its service/rest-gateway.js implements --
+ * Method surface matches the full endpoint table in this repo's
+ * docs/cloud-rest-api.md that nisaba-web's service/rest-gateway.js implements --
  * adding a method here without a working endpoint behind it would be a
  * shim that lies about what it can do.
  *
- * `db(name)`: the API key resolves the *tenant* (see nisaba-web's
+ * `db(name)`: the API key resolves the *tenant* (see
  * docs/cloud-rest-api.md's "Routing & auth"); `name` then selects one of
  * that tenant's logical databases, each routed server-side to its own
  * on-disk file set -- unlike v1, `name` is no longer accepted-but-ignored,

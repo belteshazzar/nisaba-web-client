@@ -24,9 +24,9 @@ own code.
   `ObjectId`/`Date`/binary/`Pointer` values crossing the REST/WebSocket
   boundary.
 
-See `nisaba-web`'s [`docs/cloud-rest-api.md`](https://github.com/belteshazzar/nisaba-web/blob/main/docs/cloud-rest-api.md)
-and [`docs/cloud-websocket-api.md`](https://github.com/belteshazzar/nisaba-web/blob/main/docs/cloud-websocket-api.md)
-for the wire protocol this client implements.
+See [`docs/cloud-rest-api.md`](docs/cloud-rest-api.md) and
+[`docs/cloud-websocket-api.md`](docs/cloud-websocket-api.md) for the wire
+protocol this client implements.
 
 ## Installation
 

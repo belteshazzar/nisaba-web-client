@@ -1,97 +1,67 @@
-# Cloud service REST API: CRUD + cursor pagination
+# Nisaba Cloud REST API
 
-The transport for `Collection`/`Db` CRUD calls in the hosted service
-(`api.nisaba.cloud`). This
-document covers request/response shape, cursor pagination, and errors for
-the REST half only. `watch()` (change streams) is push-based and belongs on
-the separate WebSocket channel — not covered here.
+The HTTP wire protocol for `Collection`/`Db` CRUD calls against
+`https://api.nisaba.cloud`. This is the protocol the
+`@belteshazzar/nisaba-web-client` driver speaks for you — it translates
+`collection.find(...)` calls into the HTTP requests below and turns the
+responses back into `ObjectId`/`Date`/cursor objects. Most applications
+should use the driver; this reference is for anyone building their own
+client or calling the API directly.
 
-Everything below is a **wire-level reference for the gateway and worker
-implementers**, not the client-facing API — the `NisabaClient` driver in
-this repo (`@belteshazzar/nisaba-web-client`) is what application code actually sees; it
-translates `collection.find(...)` calls into the HTTP calls below and
-translates the responses back into `ObjectId`/`Date`/cursor objects. A
-customer building directly against the REST API (no shim) can use it as-is,
-but it isn't designed to be hand-friendly — `Collection`'s JS method shape
-already is that, and the shim is what delivers it.
+Change streams (`watch()`) are push-based and live on a separate
+WebSocket channel — see [`cloud-websocket-api.md`](cloud-websocket-api.md).
 
 ## Contents
 
-- [Scope & non-goals](#scope--non-goals)
-- [Routing & auth](#routing--auth)
-- [Tenant selects the account, db(name) selects the database](#tenant-selects-the-account-dbname-selects-the-database)
+- [Authentication](#authentication)
+- [Databases](#databases)
 - [Wire format for documents](#wire-format-for-documents)
 - [Endpoint reference](#endpoint-reference)
 - [Cursor pagination protocol](#cursor-pagination-protocol)
 - [Error format](#error-format)
 - [Idempotency for writes](#idempotency-for-writes)
-- [Open questions](#open-questions)
-- [Implementation steps](#implementation-steps)
+- [Limits](#limits)
 
-## Scope & non-goals
+## Authentication
 
-- In scope: every `Collection`/`Db` method that isn't `watch()`.
-- Out of scope: MongoDB wire protocol, aggregation pipeline, multi-document
-  transactions — none of these exist in the engine yet (see nisaba's
-  [`docs/db-api.md`'s scope-limits section](https://github.com/mdy-docs/nisaba/blob/main/docs/db-api.md#not-implemented--explicit-scope-limits)),
-  so there's nothing for this transport to expose for them either.
-- Out of scope: `watch()` — see the (separate, not-yet-written) WebSocket
-  subscription protocol doc.
+Send your API key on every request:
 
-## Routing & auth
+```
+Authorization: Bearer <api-key>
+```
 
-`Authorization: Bearer <api-key>` on every request. The **API key resolves
-the tenant** — tenant id never appears in the URL. Two reasons:
+The API key identifies your account — an account id never appears in any
+URL. There is nothing in a request path that could be edited to reach
+another account's data; the only way to address an account is to hold its
+key. Keys are created and revoked in the [console](https://nisaba.cloud/console/keys.html).
 
-1. Removes an entire IDOR bug class: there's no path segment to edit to
-   reach another tenant's data. The only way to see tenant B's data is to
-   possess tenant B's key.
-2. Keeps the gateway's routing logic uniform: `key → tenant → lease →
-   worker` is one lookup chain regardless of which endpoint is being called.
+`GET /v1/ping` is an auth-only sanity check (`{ "ok": true }`) that
+touches no database — useful for verifying a key at startup.
 
-Any admin/ops surface that needs to address a tenant explicitly (support
-tooling, the control plane itself) is a separate internal API, not this one.
+## Databases
 
-## Tenant selects the account, `db(name)` selects the database
+One account can hold several **logical databases**, exactly like
+MongoDB's `client.db(name)`. The database name appears explicitly in
+every collection route (`/v1/db/{db}/collections/...`). If you only need
+one database, use the name `default` — the driver does this when you
+omit the name.
 
-The API key resolves the **tenant** (see "Routing & auth" above); a
-tenant may then have more than one **logical database**, exactly like
-real MongoDB's `client.db(name)`. Each logical database is its own
-binjson `Db` — its own catalog + collection files, on its own path under
-that tenant's directory (`<tenantId>/<dbName>/`, see
-service/tenant-worker.js's `createProvider(tenantId, dbName)`) — so it's
-also its own independent lease/lock (service/lease-store.js keys lease
-rows by `(tenantId, dbName)`, not just `tenantId`) and its own
-concurrently-open-or-not slot in a worker process. A database name isn't
-provisioned ahead of time; like real MongoDB, it springs into existence
-the first time something is written to it.
+A database isn't provisioned ahead of time: like MongoDB, it springs
+into existence the first time something is written to it. The same goes
+for collections — referencing a collection name implicitly creates it,
+so there is no 404 for "collection doesn't exist" anywhere in this API.
+(How many databases your account can hold is a plan limit — see
+[Limits](#limits).)
 
-The URL path carries the database name explicitly: every collection
-route below is scoped under `/v1/db/{db}/collections/...`. The **tenant**
-still never appears in the URL (same IDOR-avoidance reasoning as
-"Routing & auth") — only the database name does, since within one
-tenant's own account there's nothing sensitive about naming which of
-*your own* databases you mean.
-
-`db(name)` defaults to `"default"` if omitted, so a tenant that only
-ever needs one logical database doesn't need to think about this at all.
-
-**Discovery**: `GET /v1/databases` lists every database name the tenant
-has provisioned/used (`{ databases: [...] }`), for building a database
-picker before calling `db(name)`. This has no counterpart in the embedded
-API (nisaba's own `Client` expects the caller to already know the name,
-same as real MongoDB's `client.db(name)`) — it's a SaaS-layer-only
-addition, backed by `LeaseStore.listDatabases()` reading the same lease
-rows `acquire()`/`provisionTenant()` already maintain, not new
-bookkeeping.
+`GET /v1/databases` lists every database name the account has used
+(`{ "databases": [...] }`).
 
 ## Wire format for documents
 
-Plain `JSON.stringify` can't round-trip `ObjectId`/`Date`/binary — the same
-problem MongoDB's own drivers solve with [Extended
-JSON](https://www.mongodb.com/docs/manual/reference/mongodb-extended-json/).
-Reuse that convention (relaxed mode) instead of inventing one, so it's
-already documented and any Mongo-familiar reader recognizes it on sight:
+Plain JSON can't round-trip `ObjectId`/`Date`/binary values, so all
+document payloads use MongoDB's own
+[Extended JSON](https://www.mongodb.com/docs/manual/reference/mongodb-extended-json/)
+convention (relaxed mode):
 
 ```json
 {
@@ -102,27 +72,24 @@ already documented and any Mongo-familiar reader recognizes it on sight:
 }
 ```
 
-One binjson-specific extension beyond standard Extended JSON: the
-`Pointer` type (not a Mongo concept) serializes as `{ "$pointer":
-"<uint64 as decimal string>" }`. Flag this explicitly in client docs as a
-non-standard extension — string, not number, to avoid precision loss above
-2^53.
+One non-standard extension beyond Extended JSON: the `Pointer` type
+serializes as `{ "$pointer": "<uint64 as decimal string>" }` — a string,
+not a number, to avoid precision loss above 2^53.
 
-The client shim encodes/decodes this transparently; application code using
-the shim only ever sees plain `ObjectId`/`Date`/`Uint8Array` values, same as
-today's embedded API.
+The driver encodes and decodes this transparently; application code
+using the driver only ever sees plain `ObjectId`/`Date`/`Uint8Array`
+values.
 
 ## Endpoint reference
 
-All bodies are Extended JSON. All responses `200` unless noted. `{db}` is
-the logical database name; `{coll}` is the collection name (both
-URL-encoded; `/` and NUL are already illegal in names per the embedded
-API).
+All bodies are Extended JSON. All responses `200` unless noted. `{db}`
+is the logical database name; `{coll}` is the collection name (both
+URL-encoded; `/` and NUL are illegal in names).
 
-| Method & path | Body | Response | `Collection`/`Db` method |
+| Method & path | Body | Response | Driver method |
 |---|---|---|---|
-| `GET /v1/ping` | — | `{ ok: true }` | auth-only sanity check (`NisabaClient.connect()`); touches no database |
-| `GET /v1/databases` | — | `{ databases[] }` | `NisabaClient.listDatabases()` (SaaS-only, no embedded-API counterpart) |
+| `GET /v1/ping` | — | `{ ok: true }` | `NisabaClient.connect()` |
+| `GET /v1/databases` | — | `{ databases[] }` | `NisabaClient.listDatabases()` |
 | `POST /v1/db/{db}/collections/{coll}/insert-one` | `{ document }` | `{ insertedId }` | `insertOne` |
 | `POST /v1/db/{db}/collections/{coll}/insert-many` | `{ documents[], ordered? }` | `{ insertedIds[] }` | `insertMany` |
 | `POST /v1/db/{db}/collections/{coll}/find-one` | `{ filter?, projection? }` | `{ document \| null }` | `findOne` |
@@ -148,87 +115,59 @@ API).
 | `DELETE /v1/db/{db}/collections/{coll}` | — | `204` | `dropCollection` |
 
 Cursor routes (`/v1/cursors/{cursorId}/...`) don't carry `{db}` — a
-cursor id already opaquely identifies the (tenant, db, query) it was
-opened against server-side; there's no ambiguity to resolve from the URL.
+cursor id already identifies the query it was opened against.
 
-**Why `POST` for `find`/`findOne`, not `GET` + query string:** filters are
-arbitrarily nested objects with Extended-JSON-typed leaves
-(`ObjectId`/`Date`/regex) — they don't fit cleanly in a query string. Same
-reason Elasticsearch's `_search` and DynamoDB's `Query` are POST-with-body
-APIs rather than GET.
+**Why `POST` for `find`/`findOne`, not `GET` + query string:** filters
+are arbitrarily nested objects with Extended-JSON-typed leaves
+(`ObjectId`/`Date`/regex) — they don't fit cleanly in a query string.
+Same reason Elasticsearch's `_search` and DynamoDB's `Query` are
+POST-with-body APIs.
 
-Referencing a collection name implicitly creates it (matches the embedded
-`db.collection(name)` "open or create" semantics) — so there's no 404 for
-"collection doesn't exist" anywhere in this table. The only 404 is a
-missing/expired cursor.
+Not supported (and not silently ignored — requests using them are
+rejected): the MongoDB aggregation pipeline and multi-document
+transactions.
 
 ## Cursor pagination protocol
 
-`find()` in the embedded API is lazy — nothing executes until `.toArray()`
-or iteration starts. The client shim preserves that by buffering
-`filter`/`sort`/`skip`/`limit`/`projection` locally and firing exactly one
-`POST /find` on first execution — so this maps onto the embedded semantics
-1:1 rather than fighting them.
+A `find` whose results don't fit one batch returns a `cursorId` to page
+through the rest:
 
 ```
-Client                                  Gateway/Worker
-  │  POST /v1/db/app/collections/users/find │
+Client                                  Server
+  │  POST /v1/db/app/collections/users/find
   │  { filter: {...}, batchSize: 100 }   │
   ├──────────────────────────────────────>
-  │                                       │  opens iterator, reads batch 1
-  │  200 { batch: [100 docs],             │
-  │        cursorId: "w3.lz9k.a1b2" }     │
+  │  200 { batch: [100 docs],            │
+  │        cursorId: "w3.lz9k.a1b2" }    │
   <──────────────────────────────────────┤
-  │                                       │
-  │  GET /v1/cursors/w3.lz9k.a1b2/next    │
+  │  GET /v1/cursors/w3.lz9k.a1b2/next   │
   ├──────────────────────────────────────>
-  │  200 { batch: [100 docs],             │
-  │        cursorId: "w3.lz9k.a1b2" }     │
+  │  200 { batch: [100 docs],            │
+  │        cursorId: "w3.lz9k.a1b2" }    │
   <──────────────────────────────────────┤
-  │            ... repeat ...             │
-  │  GET /v1/cursors/w3.lz9k.a1b2/next    │
+  │            ... repeat ...            │
+  │  GET /v1/cursors/w3.lz9k.a1b2/next   │
   ├──────────────────────────────────────>
-  │  200 { batch: [37 docs],              │
-  │        cursorId: null }   ← exhausted │
+  │  200 { batch: [37 docs],             │
+  │        cursorId: null }  ← exhausted │
   <──────────────────────────────────────┤
 ```
 
-- **`cursorId: null` in the response** means "no more data" — the server
-  has already closed the iterator, no follow-up call needed. This also
-  covers the common case where the whole result fits in the first batch:
-  no server-side cursor resource is ever allocated for it.
-- **Cursor id encodes routing, not just an opaque handle**: as shipped,
-  `{base64url(hostAddress)}.{localHandle}` when the worker that opened it
-  registered a `hostAddress` (see docs/scaling-and-durability.md), or a
-  bare `{localHandle}` otherwise (every single-instance deployment).
-  `service/rest-gateway.js`'s `/next`/`DELETE` handlers decode the prefix
-  and reverse-proxy straight to that host without a control-plane lookup
-  when it isn't this one — the id itself carries the answer. Tenant
-  isolation is still the existing `entry.tenantKey` check against the
-  authenticated caller on whichever host actually holds the cursor, same
-  as before this existed. **Not yet HMAC-signed** — an earlier draft of
-  this doc described a signed `{workerId}.{tenantLeaseToken}.{localHandle}`
-  form; that's a real hardening gap (a well-formed id for a cursor you
-  don't own would still fail the tenant-key check today, but the id's
-  routing prefix itself isn't tamper-proof), not something this format
-  regresses relative to before — cursor ids were already an unsigned
-  random UUID prior to the host-routing prefix being added.
-- **Lifecycle**: idle TTL (default 60s, refreshed on each `/next`) auto-
-  closes abandoned cursors so a client that crashes mid-iteration doesn't
-  pin a WASM iterator on a worker forever. `DELETE /v1/cursors/{id}` closes
-  early, mirroring the real driver's `cursor.close()`.
-  **v1 decision: a cursor does not survive tenant migration.** If the
-  owning worker's lease is revoked (rebalance, eviction) while a cursor is
-  open, the cursor dies with it — the next `/next` call gets `404` +
-  `CursorNotFound`. Making cursors migration-safe would mean serializing
-  live WASM iterator state across processes; not worth building until
-  proven necessary. The shim surfaces this as a driver-shaped
-  `NisabaCursorNotFoundError`, same as real MongoDB's own
-  `MongoCursorNotFoundError` — it's an expected, nameable failure mode,
-  not a leaky abstraction.
-- **`batchSize`**: default 100, server-enforced max 1000 (caller can ask
-  for less, never more) — caps how much one response can force the worker
-  to buffer.
+- **`cursorId` is opaque** — its format is internal and may change; never
+  parse or construct one.
+- **`cursorId: null` in a response** means "no more data" — the server
+  has already closed the cursor, no follow-up call needed. This also
+  covers the common case where the whole result fits in the first batch.
+- **Lifecycle**: a cursor idle for 60 seconds (no `/next` call) expires
+  automatically. `DELETE /v1/cursors/{id}` closes one early — do this
+  when abandoning iteration, mirroring the driver's `cursor.close()`.
+- **Cursors can be invalidated early** by server-side maintenance or
+  rebalancing. A `/next` on a dead cursor returns `404` with code
+  `CursorNotFound` (the driver throws `NisabaCursorNotFoundError`, the
+  same failure mode as MongoDB's `MongoCursorNotFoundError`). Handle it
+  by re-running the query.
+- **`batchSize`**: default 100, server-enforced maximum 1000 (you can ask
+  for less, never more).
 
 ## Error format
 
@@ -242,63 +181,38 @@ Client                                  Gateway/Worker
 }
 ```
 
-Where the engine's failure maps onto a real MongoDB error, **reuse Mongo's
-published code/codeName** (`11000`/`DuplicateKey`, `43`/`CursorNotFound`,
-...) so the client shim can throw the same error classes real MongoDB
-driver code already knows how to catch (`err.code === 11000`). HTTP status
-carries the broad category; body carries the specific one, since the shim
-needs the specific one to reconstruct the right error class:
+Where a failure maps onto a real MongoDB error, the response reuses
+Mongo's published code/codeName (`11000`/`DuplicateKey`,
+`43`/`CursorNotFound`, ...) so error-handling code written against a
+MongoDB driver (`err.code === 11000`) works unchanged. The HTTP status
+carries the broad category; the body carries the specific error:
 
 | HTTP status | Meaning |
 |---|---|
 | `400` | Malformed body / invalid filter or update shape / unsupported operator |
 | `401` | Missing or invalid API key |
-| `403` | Plan limit (docs/plans-and-metering.md): code `storage-limit-exceeded` (writes while over the storage cap — reads still work, data is never deleted) or `database-limit-exceeded` (the request would create a database beyond the plan's count) |
+| `403` | Plan limit: code `storage-limit-exceeded` (writes while over the storage cap — reads keep working, data is never deleted) or `database-limit-exceeded` (the request would create a database beyond the plan's count) |
 | `404` | Cursor not found or expired |
 | `409` | Write conflict (duplicate key on a unique index) |
-| `429` | Rate limited (burst limiter), or code `daily-limit-exceeded` — past the plan's daily read/write allowance. Both include `Retry-After`; the daily one points at midnight UTC |
-| `503` | Tenant temporarily unavailable — lease being acquired/migrated. Includes `Retry-After`; the shim retries transient errors automatically here, same as real MongoDB driver's `retryWrites`/`retryReads`, so application code doesn't need to know this happened. |
-| `500` | Engine/internal error |
+| `429` | Rate limited, or code `daily-limit-exceeded` — past the plan's daily read/write allowance. Both include `Retry-After`; the daily one points at midnight UTC |
+| `503` | Temporarily unavailable — transient server-side condition. Includes `Retry-After`; retry with backoff (the driver retries these automatically, like MongoDB's `retryWrites`/`retryReads`) |
+| `500` | Internal error |
 
 ## Idempotency for writes
 
-Optional `Idempotency-Key` header on any write endpoint (`insert-*`,
-`update-*`, `replace-one`, `delete-*`, `bulk-write`, `find-one-and-*`). The
-owning worker caches `(tenant, key) → response` for 10 minutes; a retried
-request with the same key returns the cached response instead of
-reapplying the write. This is the concrete payoff of choosing REST for the
-CRUD path in the first place — a client that times out waiting for a
-response can safely retry without risking a double-insert, which a raw
-fire-once RPC call can't offer without building this exact same mechanism
-itself.
+Any write endpoint (`insert-*`, `update-*`, `replace-one`, `delete-*`,
+`bulk-write`, `find-one-and-*`) accepts an optional `Idempotency-Key`
+header. The server remembers each `(account, key) → response` pair for
+10 minutes; retrying a request with the same key returns the recorded
+response instead of reapplying the write. A client that times out
+waiting for a response can therefore retry safely without risking a
+double-insert.
 
-## Open questions
+## Limits
 
-- Should `bulkWrite` be one atomic unit or best-effort-per-op like the
-  embedded API's `ordered`/unordered semantics already imply? (Leaning:
-  mirror the embedded semantics exactly, don't invent stronger guarantees
-  the engine doesn't have.)
-- Compression for large batches (gzip response bodies) — defer until batch
-  sizes in practice justify it.
-- Does `Idempotency-Key` caching need to survive a worker restart, or is
-  in-memory-per-worker enough given a restart already invalidates that
-  worker's tenant leases and open cursors?
-
-## Implementation steps
-
-1. Extended-JSON encode/decode helpers (likely shares real logic with the
-   existing binjson codec's type model — same value universe, different
-   wire format).
-2. Gateway: API key → tenant → lease → worker routing; issues signed
-   cursor ids.
-3. Worker: HTTP handlers that are a thin 1:1 wrapper over the existing
-   embedded `Collection`/`Db` methods — same "engine owns logic, host
-   marshals" split as the C/WASM boundary, one layer further out.
-4. Worker: cursor registry (`localHandle → open iterator + state`), idle
-   TTL eviction, teardown on lease revocation.
-5. Idempotency-key cache on the worker.
-6. Engine-failure → HTTP status/error-code mapping table.
-7. Client shim: REST transport + cursor `.toArray()`/`for await` built on
-   the pagination protocol above.
-8. Test lease handoff mid-cursor explicitly — confirm it fails as
-   `CursorNotFound` rather than silently returning wrong/partial data.
+Storage, database count, daily read/write allowances, and change-stream
+availability depend on your plan — see
+[nisaba.cloud/pricing](https://nisaba.cloud/pricing.html). Exceeding
+them produces the `403`/`429` responses in the table above; request
+bursts are additionally rate-limited per account (`429` with
+`Retry-After`).

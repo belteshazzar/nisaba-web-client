@@ -90,25 +90,25 @@ URL-encoded; `/` and NUL are illegal in names).
 |---|---|---|---|
 | `GET /v1/ping` | — | `{ ok: true }` | `NisabaClient.connect()` |
 | `GET /v1/databases` | — | `{ databases[] }` | `NisabaClient.listDatabases()` |
-| `POST /v1/db/{db}/collections/{coll}/insert-one` | `{ document }` | `{ insertedId }` | `insertOne` |
-| `POST /v1/db/{db}/collections/{coll}/insert-many` | `{ documents[], ordered? }` | `{ insertedIds[] }` | `insertMany` |
-| `POST /v1/db/{db}/collections/{coll}/find-one` | `{ filter?, projection? }` | `{ document \| null }` | `findOne` |
-| `POST /v1/db/{db}/collections/{coll}/find` | `{ filter?, projection?, sort?, skip?, limit?, batchSize? }` | `{ batch[], cursorId \| null }` | `find` (see [cursor protocol](#cursor-pagination-protocol)) |
+| `POST /v1/db/{db}/collections/{coll}/insert-one` | `{ document }` | `{ insertedId, at }` | `insertOne` |
+| `POST /v1/db/{db}/collections/{coll}/insert-many` | `{ documents[], ordered? }` | `{ insertedIds[], at }` | `insertMany` |
+| `POST /v1/db/{db}/collections/{coll}/find-one` | `{ filter?, projection?, stale?, after? }` | `{ document \| null }` | `findOne` |
+| `POST /v1/db/{db}/collections/{coll}/find` | `{ filter?, projection?, sort?, skip?, limit?, batchSize?, stale?, after? }` | `{ batch[], cursorId \| null }` | `find` (see [cursor protocol](#cursor-pagination-protocol)) |
 | `GET /v1/cursors/{cursorId}/next?batchSize=N` | — | `{ batch[], cursorId \| null }` | cursor continuation |
 | `DELETE /v1/cursors/{cursorId}` | — | `204` | close cursor early |
-| `POST /v1/db/{db}/collections/{coll}/update-one` | `{ filter, update, upsert? }` | `{ matchedCount, modifiedCount, upsertedId? }` | `updateOne` |
-| `POST /v1/db/{db}/collections/{coll}/update-many` | `{ filter, update, upsert? }` | `{ matchedCount, modifiedCount }` | `updateMany` |
-| `POST /v1/db/{db}/collections/{coll}/replace-one` | `{ filter, replacement, upsert? }` | `{ matchedCount, modifiedCount, upsertedId? }` | `replaceOne` |
-| `POST /v1/db/{db}/collections/{coll}/find-one-and-update` | `{ filter, update, upsert?, returnDocument? }` | `{ value }` | `findOneAndUpdate` |
-| `POST /v1/db/{db}/collections/{coll}/find-one-and-replace` | `{ filter, replacement, upsert?, returnDocument? }` | `{ value }` | `findOneAndReplace` |
-| `POST /v1/db/{db}/collections/{coll}/find-one-and-delete` | `{ filter? }` | `{ value }` | `findOneAndDelete` |
-| `POST /v1/db/{db}/collections/{coll}/delete-one` | `{ filter? }` | `{ deletedCount }` | `deleteOne` |
-| `POST /v1/db/{db}/collections/{coll}/delete-many` | `{ filter? }` | `{ deletedCount }` | `deleteMany` |
-| `POST /v1/db/{db}/collections/{coll}/count-documents` | `{ filter? }` | `{ count }` | `countDocuments` |
+| `POST /v1/db/{db}/collections/{coll}/update-one` | `{ filter, update, upsert? }` | `{ matchedCount, modifiedCount, upsertedId?, at }` | `updateOne` |
+| `POST /v1/db/{db}/collections/{coll}/update-many` | `{ filter, update, upsert? }` | `{ matchedCount, modifiedCount, at }` | `updateMany` |
+| `POST /v1/db/{db}/collections/{coll}/replace-one` | `{ filter, replacement, upsert? }` | `{ matchedCount, modifiedCount, upsertedId?, at }` | `replaceOne` |
+| `POST /v1/db/{db}/collections/{coll}/find-one-and-update` | `{ filter, update, upsert?, returnDocument? }` | `{ value, at }` | `findOneAndUpdate` |
+| `POST /v1/db/{db}/collections/{coll}/find-one-and-replace` | `{ filter, replacement, upsert?, returnDocument? }` | `{ value, at }` | `findOneAndReplace` |
+| `POST /v1/db/{db}/collections/{coll}/find-one-and-delete` | `{ filter? }` | `{ value, at }` | `findOneAndDelete` |
+| `POST /v1/db/{db}/collections/{coll}/delete-one` | `{ filter? }` | `{ deletedCount, at }` | `deleteOne` |
+| `POST /v1/db/{db}/collections/{coll}/delete-many` | `{ filter? }` | `{ deletedCount, at }` | `deleteMany` |
+| `POST /v1/db/{db}/collections/{coll}/count-documents` | `{ filter?, stale?, after? }` | `{ count }` | `countDocuments` |
 | `GET /v1/db/{db}/collections/{coll}/estimated-count` | — | `{ count }` | `estimatedDocumentCount` |
-| `POST /v1/db/{db}/collections/{coll}/distinct` | `{ field, filter? }` | `{ values[] }` | `distinct` |
-| `POST /v1/db/{db}/collections/{coll}/bulk-write` | `{ operations[] }` | `{ insertedCount, matchedCount, modifiedCount, deletedCount, upsertedIds[] }` | `bulkWrite` |
-| `POST /v1/db/{db}/collections/{coll}/indexes` | `{ keys, options? }` | `{ name }` | `createIndex` |
+| `POST /v1/db/{db}/collections/{coll}/distinct` | `{ field, filter?, stale?, after? }` | `{ values[] }` | `distinct` |
+| `POST /v1/db/{db}/collections/{coll}/bulk-write` | `{ operations[] }` | `{ insertedCount, matchedCount, modifiedCount, deletedCount, upsertedIds[], at }` | `bulkWrite` |
+| `POST /v1/db/{db}/collections/{coll}/indexes` | `{ keys, options? }` | `{ name, at }` | `createIndex` |
 | `GET /v1/db/{db}/collections/{coll}/indexes` | — | `{ indexes[] }` | `listIndexes` |
 | `DELETE /v1/db/{db}/collections/{coll}/indexes/{name}` | — | `204` | `dropIndex` |
 | `GET /v1/db/{db}/collections` | — | `{ collections[] }` | `listCollections` |
@@ -116,6 +116,59 @@ URL-encoded; `/` and NUL are illegal in names).
 
 Cursor routes (`/v1/cursors/{cursorId}/...`) don't carry `{db}` — a
 cursor id already identifies the query it was opened against.
+
+## Faster reads: `stale`, and reading your own writes
+
+By default every read is **linearizable**: it is answered by the leader
+of your database's cluster, after that leader has proved to a majority
+that it still leads. You see everything acknowledged before you asked,
+always, and you never have to think about any of this.
+
+`"stale": true` on a read (`find`, `find-one`, `count-documents`,
+`distinct`) trades some of that for throughput and reach. The read may
+then be answered by **any** member of the cluster, so a replicated
+database serves reads from every member's CPU instead of one, and a
+read near a distant member is answered close to it rather than across
+the network. The cost: that member's state can trail the leader — by
+about a heartbeat when everything is healthy, by more while a member is
+catching up.
+
+**You do not lose your own writes.** Every write answers with **`at`**,
+the position your write reached in the database's log:
+
+```http
+POST /v1/db/app/collections/orders/insert-one
+{ "document": { "sku": "A1" } }
+→ 200 { "insertedId": { "$oid": "..." }, "at": 118 }
+```
+
+Send that number back as **`after`** on any later stale read, and no
+member will answer it from before your write:
+
+```http
+POST /v1/db/app/collections/orders/find
+{ "filter": {}, "stale": true, "after": 118 }
+→ 200 { "batch": [ … ], "cursorId": null }     // your insert is in it
+```
+
+Rules of thumb:
+
+- Keep the largest `at` you have seen and send it as `after` on every
+  stale read. It only ever moves forward.
+- `after` on a read without `stale` is accepted and ignored — a
+  linearizable read already satisfies any floor.
+- Without `after`, a stale read is *eventually* consistent: correct, but
+  it may not yet show something you just wrote.
+- The two endpoints that answer `204 No Content` (drop index, drop
+  collection) return the same value in a **`Nisaba-At`** response
+  header, since a 204 has no body.
+- A `find` started with `"stale": true` keeps its paging on the member
+  that answered it; cursor continuations need nothing extra.
+
+Use `stale` for dashboards, search, listings, analytics and anything
+read-heavy. Leave it off — the default — for a read whose answer you
+are about to make a decision on, such as re-checking a balance or a
+uniqueness constraint.
 
 **Why `POST` for `find`/`findOne`, not `GET` + query string:** filters
 are arbitrarily nested objects with Extended-JSON-typed leaves
